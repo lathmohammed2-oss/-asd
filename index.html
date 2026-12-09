@@ -1,0 +1,219 @@
+
+<!DOCTYPE html>
+<html lang="ar" dir="rtl">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>SKY MIC X</title>
+<style>
+*{box-sizing:border-box}
+body{
+ margin:0;background:#070b13;color:white;
+ font-family:Arial,sans-serif;padding:20px;
+ min-height:100vh;display:grid;place-items:center
+}
+.panel{
+ width:100%;max-width:400px;padding:24px;
+ background:#111b2b;border:1px solid #28618b;
+ border-radius:24px;text-align:center;
+ box-shadow:0 0 30px #078bc933
+}
+h1{color:#42caff;letter-spacing:2px}
+.sub{color:#9db4cc}
+.status{
+ margin:18px 0;padding:13px;
+ background:#202d40;border-radius:12px;
+ color:#ffd36b;overflow-wrap:anywhere
+}
+button{
+ width:100%;padding:15px;margin:6px 0;
+ border:0;border-radius:12px;
+ background:#078bc9;color:white;
+ font-size:16px;font-weight:bold
+}
+.stop{background:#a82d43}
+.test{background:#344e6b}
+input{width:100%;accent-color:#35caff}
+label{display:block;text-align:right;margin-top:17px}
+small{color:#9db4cc;line-height:1.8}
+</style>
+</head>
+<body>
+<div class="panel">
+<h1>SKY MIC X</h1>
+<div class="sub">LAITH EDITION</div>
+
+<div class="status" id="status">جاهز للتشغيل</div>
+
+<button onclick="startMic()">تشغيل الميكروفون</button>
+<button class="stop" onclick="stopMic()">إيقاف الميكروفون</button>
+
+<label>قوة الريفيرب</label>
+<input id="wet" type="range" min="0" max="300" value="300">
+
+<label>مدة الريفيرب</label>
+<input id="decay" type="range" min="1" max="8" value="4">
+
+<label>الصوت الأصلي</label>
+<input id="dry" type="range" min="0" max="500" value="500">
+
+<label>
+<input id="monitor" type="checkbox" style="width:auto">
+ مراقبة الصوت بالسماعة (اختياري)
+</label>
+
+<button class="test" onclick="testAudio()">اختبار إخراج الصوت</button>
+
+<small>
+استخدم HTTPS للسماح بالمايك.
+بدون مراقبة الصوت لن تسمع صوتك من الصفحة، لكن المعالجة تبقى فعالة داخلها.
+</small>
+</div>
+
+<script>
+let ctx=null,stream=null,source=null;
+let convolver=null,wetGain=null,dryGain=null;
+let output=null,monitorGain=null,active=false;
+
+const el=id=>document.getElementById(id);
+function message(t,error=false){
+ el("status").textContent=t;
+ el("status").style.color=error?"#ff7777":"#70e5ae";
+}
+
+function impulse(seconds){
+ const length=Math.floor(ctx.sampleRate*seconds);
+ const buffer=ctx.createBuffer(2,length,ctx.sampleRate);
+ for(let c=0;c<2;c++){
+  const d=buffer.getChannelData(c);
+  for(let i=0;i<length;i++){
+   d[i]=(Math.random()*2-1)*Math.pow(1-i/length,3);
+  }
+ }
+ return buffer;
+}
+
+function update(){
+ if(!ctx)return;
+ wetGain.gain.setTargetAtTime(
+  Number(el("wet").value)/100,ctx.currentTime,.03
+ );
+ dryGain.gain.setTargetAtTime(
+  Number(el("dry").value)/100,ctx.currentTime,.03
+ );
+ monitorGain.gain.setTargetAtTime(
+  el("monitor").checked?.7:0,ctx.currentTime,.03
+ );
+}
+
+["wet","dry","monitor"].forEach(id=>{
+ el(id).addEventListener("input",update);
+});
+
+el("decay").addEventListener("change",()=>{
+ if(ctx&&convolver){
+  convolver.buffer=impulse(Number(el("decay").value));
+ }
+});
+
+async function startMic(){
+ if(active)return;
+ try{
+  if(!window.isSecureContext){
+   throw new Error("الصفحة ليست HTTPS. افتحها عبر رابط آمن.");
+  }
+  if(!navigator.mediaDevices?.getUserMedia){
+   throw new Error("المتصفح لا يدعم تشغيل المايك هنا.");
+  }
+
+  message("جاري طلب المايك...");
+
+  stream=await navigator.mediaDevices.getUserMedia({
+   audio:{
+    echoCancellation:true,
+    noiseSuppression:true,
+    autoGainControl:true
+   }
+  });
+
+  const AudioClass=window.AudioContext||window.webkitAudioContext;
+  ctx=new AudioClass();
+  await ctx.resume();
+
+  source=ctx.createMediaStreamSource(stream);
+  convolver=ctx.createConvolver();
+  wetGain=ctx.createGain();
+  dryGain=ctx.createGain();
+  output=ctx.createGain();
+  monitorGain=ctx.createGain();
+
+  convolver.buffer=impulse(Number(el("decay").value));
+
+  source.connect(convolver);
+  convolver.connect(wetGain);
+  wetGain.connect(output);
+
+  source.connect(dryGain);
+  dryGain.connect(output);
+
+  output.connect(monitorGain);
+  monitorGain.connect(ctx.destination);
+
+  active=true;
+  update();
+  message("الميكروفون يعمل والمعالجة جاهزة.");
+
+ }catch(e){
+  const reason=e.name?e.name+": ":"";
+  const details=reason+e.message;
+  await cleanup();
+  message("فشل التشغيل: "+details,true);
+ }
+}
+
+async function cleanup(){
+ active=false;
+ if(stream){
+  stream.getTracks().forEach(t=>t.stop());
+  stream=null;
+ }
+ if(ctx){
+  const old=ctx;
+  ctx=null;
+  try{await old.close()}catch(e){}
+ }
+ source=null;
+ convolver=null;
+ wetGain=null;
+ dryGain=null;
+ output=null;
+ monitorGain=null;
+}
+
+async function stopMic(){
+ await cleanup();
+ message("الميكروفون متوقف.");
+}
+
+async function testAudio(){
+ if(!ctx||!active){
+  message("شغّل الميكروفون أولاً.",true);
+  return;
+ }
+ if(!el("monitor").checked){
+  message("فعّل مراقبة الصوت لسماع الاختبار.",true);
+  return;
+ }
+ const osc=ctx.createOscillator();
+ const gain=ctx.createGain();
+ gain.gain.value=.08;
+ osc.frequency.value=440;
+ osc.connect(gain);
+ gain.connect(ctx.destination);
+ osc.start();
+ osc.stop(ctx.currentTime+.3);
+ message("اختبار إخراج الصوت.");
+}
+</script>
+</body>
+</html>
